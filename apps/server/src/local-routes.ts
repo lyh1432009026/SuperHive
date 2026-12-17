@@ -440,16 +440,17 @@ export function registerLocalAgentRoutes(
   }
   /**
    * 本机 Agent 关着（--no-local-agents、HIVE_LOCAL_AGENTS=0、找不到 CLI）时：请求方是房主就照样给凭证，
-   * 不用本机 Agent 的房主操作（消息保留、手动清理、数据占用，见 authorize 的 withoutAgents）还能用——
-   * 自动删照样在跑，「改成永久」的入口不能跟着没了
+   * 不用本机 Agent 的房主操作（在其他设备登录、房主密码、对外访问地址、消息保留、手动清理、数据占用，
+   * 见 authorize 的 withoutAgents）还能用
    */
   function ownerOnly(
     request: FastifyRequest,
   ): Partial<Pick<Extract<LocalSessionResponse, { enabled: false }>, "owner">> {
-    if (!rooms.storage) return {};
+    if (!rooms.storage && !rooms.ownerDevices && !rooms.ownerPassword && !rooms.publicUrl)
+      return {};
     const device = deviceOf(request);
     if (staleDevice(request, device)) return {};
-    if (device) return { owner: { mode: "device", hostLabel } };
+    if (device) return { owner: { mode: "device", deviceId: device.id, hostLabel } };
     if (!isLocal(request).local) return {};
     return { owner: { mode: "local", ownerToken, hostLabel } };
   }
@@ -498,7 +499,8 @@ export function registerLocalAgentRoutes(
 
   /**
    * 校验请求方是不是房主（本机或房主设备）；不是时发出响应并返回 undefined。
-   * withoutAgents：这个操作不用本机 Agent（检查更新、消息保留和数据占用），本机 Agent 关着时也照样校验放行
+   * withoutAgents：这个操作不用本机 Agent（检查更新、在其他设备登录、房主密码、对外访问地址、消息保留和数据占用），
+   * 本机 Agent 关着时也照样校验放行
    */
   function authorize(
     request: FastifyRequest,
@@ -763,7 +765,7 @@ export function registerLocalAgentRoutes(
   );
 
   app.get("/api/local/owner-devices", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
+    if (!authorize(request, reply, "owner", true)) return reply;
     if (!rooms.ownerDevices)
       return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
     return { devices: rooms.ownerDevices.list() };
@@ -772,7 +774,7 @@ export function registerLocalAgentRoutes(
   /** 退出一台设备（自己或别的设备） */
   app.delete<{ Params: { id: string } }>("/api/local/owner-devices/:id", async (request, reply) => {
     const self = deviceOf(request)?.id === request.params.id;
-    const caller = authorize(request, reply);
+    const caller = authorize(request, reply, "owner", true);
     if (!caller) return reply;
     if (!rooms.ownerDevices?.revoke(request.params.id)) {
       return reply.code(404).send({ ...errorText(serverText("error.device.notFound")) });
@@ -783,7 +785,7 @@ export function registerLocalAgentRoutes(
 
   /** 全部退出：丢了设备时用。在设备上操作时保留它自己 */
   app.post("/api/local/owner-devices/revoke-all", async (request, reply) => {
-    const caller = authorize(request, reply);
+    const caller = authorize(request, reply, "owner", true);
     if (!caller) return reply;
     const owner = rooms.ownerDevices;
     if (!owner) return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
@@ -800,7 +802,7 @@ export function registerLocalAgentRoutes(
   /* ---------- 房主密码：本机直接改；设备上改已有的密码要先输对当前密码 ---------- */
 
   app.get("/api/local/owner-password", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
+    if (!authorize(request, reply, "owner", true)) return reply;
     if (!rooms.ownerPassword)
       return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
     return rooms.ownerPassword.status();
@@ -811,7 +813,7 @@ export function registerLocalAgentRoutes(
     request: FastifyRequest<{ Body: { current?: unknown } }>,
     reply: FastifyReply,
   ): Promise<LocalCaller | undefined> {
-    const caller = authorize(request, reply);
+    const caller = authorize(request, reply, "owner", true);
     if (!caller) return undefined;
     const password = rooms.ownerPassword;
     if (!password) {
@@ -874,7 +876,7 @@ export function registerLocalAgentRoutes(
   app.post<{ Body: { origin?: string } }>(
     "/api/local/owner-devices/pair",
     async (request, reply) => {
-      if (!authorize(request, reply)) return reply;
+      if (!authorize(request, reply, "owner", true)) return reply;
       const owner = rooms.ownerDevices;
       if (!owner)
         return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
@@ -895,7 +897,7 @@ export function registerLocalAgentRoutes(
    * 拿到它就能再换出一台房主设备，设备上取了要推提醒（不带令牌本身）
    */
   app.get("/api/local/owner-token", async (request, reply) => {
-    const caller = authorize(request, reply);
+    const caller = authorize(request, reply, "owner", true);
     if (!caller) return reply;
     if (!rooms.ownerDevices)
       return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
@@ -1245,14 +1247,14 @@ export function registerLocalAgentRoutes(
    * 存好马上生效：邀请链接、接入命令、登录二维码、飞书卡片外链下一次生成时就用新地址
    */
   app.get("/api/local/public-url", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
+    if (!authorize(request, reply, "owner", true)) return reply;
     if (!rooms.publicUrl)
       return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
     return rooms.publicUrl.state();
   });
 
   app.put("/api/local/public-url", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
+    if (!authorize(request, reply, "owner", true)) return reply;
     if (!rooms.publicUrl)
       return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
     const parsed = updatePublicUrlRequestSchema.safeParse(request.body);
