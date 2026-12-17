@@ -86,10 +86,12 @@ const home = path.join(root, "home");
 const require = createRequire(path.join(checkout, "apps/server/package.json"));
 
 function startDev(label) {
+  const childEnv = { ...process.env };
+  delete childEnv.HIVE_TRUST_LOOPBACK;
   const child = startProcess(process.execPath, [path.join(root, "scripts/dev.mjs")], {
     cwd: root,
     env: {
-      ...process.env,
+      ...childEnv,
       HOME: home,
       HIVE_HOST: "127.0.0.1",
       HIVE_PORT: String(serverPort),

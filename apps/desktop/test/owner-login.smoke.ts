@@ -22,7 +22,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { desktopDir, enterRoom, shotDir } from "./flows.js";
+import { desktopDir, enterRoom, shotDir, smokeEnv } from "./flows.js";
 
 let app: ElectronApplication;
 let page: Page;
@@ -170,8 +170,7 @@ test.beforeAll(async () => {
   remoteDir = mkdtempSync(path.join(os.tmpdir(), "superhive-owner-login-"));
   const superhive = path.join(desktopDir, ".stage/app/superhive");
   remote = spawn(process.execPath, [path.join(superhive, "dist/server/index.js")], {
-    env: {
-      ...process.env,
+    env: smokeEnv({
       // 对方 Hive 开着本机 Agent 管理（「在其他设备登录」要用），家目录放在临时目录里，不碰这台机器的 ~/.superhive
       HOME: remoteDir,
       USERPROFILE: remoteDir,
@@ -182,7 +181,7 @@ test.beforeAll(async () => {
       HIVE_REMOTE_JOINS_DIR: path.join(remoteDir, "remote-joins"),
       HIVE_NEARBY: "0",
       SUPERHIVE_TELEMETRY: "0",
-    },
+    }),
     stdio: "ignore",
   });
   await waitFor(async () => (await fetch(`${remoteOrigin}/health`)).ok);
@@ -192,15 +191,14 @@ test.beforeAll(async () => {
   joinsDir = mkdtempSync(path.join(os.tmpdir(), "superhive-owner-login-joins-"));
   app = await electron.launch({
     args: [`--host-resolver-rules=MAP ${LAN_HOST} 127.0.0.1`, path.join(desktopDir, ".stage/app")],
-    env: {
-      ...process.env,
+    env: smokeEnv({
       SUPERHIVE_DESKTOP_DATA_DIR: dataDir,
       SUPERHIVE_DESKTOP_PORT: String(port),
       SUPERHIVE_TELEMETRY: "0",
       HIVE_NO_OPEN: "1",
       HIVE_NEARBY: "0",
       HIVE_REMOTE_JOINS_DIR: joinsDir,
-    } as Record<string, string>,
+    }),
   });
   const deadline = Date.now() + 60_000;
   while (!page && Date.now() < deadline) {
