@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -748,10 +751,10 @@ describe("Issue #42 本机密钥信任、/api/local/exchange 与 --trust-loopbac
     close = undefined;
   });
 
-  async function startLocal(options: { trustLoopback?: boolean } = {}) {
+  async function startLocal(options: { trustLoopback?: boolean; databasePath?: string } = {}) {
     let now = 1_700_000_000_000;
     const app = await buildApp({
-      databasePath: ":memory:",
+      databasePath: options.databasePath ?? ":memory:",
       token: "test-token",
       staticDir: "/definitely-not-present",
       now: () => now,
@@ -811,6 +814,7 @@ describe("Issue #42 本机密钥信任、/api/local/exchange 与 --trust-loopbac
     expect(ok.json()).toEqual({ ok: true });
     const rawCookie = String(ok.headers["set-cookie"]);
     expect(rawCookie).toContain(`hive_local=${localSecret}`);
+    expect(rawCookie).toContain("Max-Age=31536000");
     expect(rawCookie).toContain("HttpOnly");
     expect(rawCookie).toContain("SameSite=Strict");
     expect(rawCookie).toContain("Path=/");
@@ -956,5 +960,85 @@ describe("Issue #42 本机密钥信任、/api/local/exchange 与 --trust-loopbac
       (await app.inject({ url: "/api/local/session", remoteAddress: "127.0.0.1" })).json()
         .ownerToken,
     ).toEqual(expect.any(String));
+  });
+
+  it("同一数据目录重启后沿用 local-secret，旧浏览器 cookie 仍可访问房主接口；损坏时 warn 并重生成", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-secret-restart-"));
+    const dbPath = path.join(dir, "hive.sqlite");
+    const secretPath = path.join(dir, "local-secret");
+    try {
+      const { app: app1 } = await startLocal({ databasePath: dbPath });
+      const secret1 = readFileSync(secretPath, "utf8").trim();
+      expect(secret1).toMatch(/^[0-9a-f]{64}$/);
+      const ex = await app1.inject({
+        method: "POST",
+        url: "/api/local/exchange",
+        remoteAddress: "127.0.0.1",
+        payload: { secret: secret1 },
+      });
+      expect(ex.statusCode).toBe(200);
+      expect(String(ex.headers["set-cookie"])).toContain("Max-Age=31536000");
+      await app1.close();
+      close = undefined;
+
+      // 第二次在同一个数据目录启动：沿用同一个密钥，旧 cookie 仍然有效
+      const { app: app2 } = await startLocal({ databasePath: dbPath });
+      expect(readFileSync(secretPath, "utf8").trim()).toBe(secret1);
+      const cookieHeader = { cookie: `hive_local=${secret1}` };
+      expect(
+        (
+          await app2.inject({
+            url: "/api/access",
+            remoteAddress: "127.0.0.1",
+            headers: cookieHeader,
+          })
+        ).json(),
+      ).toMatchObject({ role: "owner", joinToken: "test-token" });
+      expect(
+        (
+          await app2.inject({ url: "/api/meta", remoteAddress: "127.0.0.1", headers: cookieHeader })
+        ).json().joinToken,
+      ).toBe("test-token");
+      expect(
+        (
+          await app2.inject({
+            url: "/api/local/session",
+            remoteAddress: "127.0.0.1",
+            headers: cookieHeader,
+          })
+        ).json().ownerToken,
+      ).toBe(secret1);
+      expect(
+        (
+          await app2.inject({
+            url: "/api/local/agents",
+            remoteAddress: "127.0.0.1",
+            headers: cookieHeader,
+          })
+        ).statusCode,
+      ).toBe(200);
+      await app2.close();
+      close = undefined;
+
+      // 密钥文件损坏时：重生成合法的新密钥（warn 日志在 local-access.test.ts 单测验证）
+      writeFileSync(secretPath, "corrupted-secret\n");
+      const { app: app3 } = await startLocal({ databasePath: dbPath });
+      const regenerated = readFileSync(secretPath, "utf8").trim();
+      expect(regenerated).toMatch(/^[0-9a-f]{64}$/);
+      expect(regenerated).not.toBe("corrupted-secret");
+      expect(
+        (
+          await app3.inject({
+            url: "/api/access",
+            remoteAddress: "127.0.0.1",
+            headers: cookieHeader,
+          })
+        ).json(),
+      ).toEqual({ role: "none", reason: "no_invite" });
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

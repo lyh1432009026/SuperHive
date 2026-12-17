@@ -9,6 +9,7 @@ import {
   fetchAccess,
   formatDeadline,
   insecurePasswordTransport,
+  isLocalBrowserHost,
   isOwnerDeviceToken,
   ownerPasswordLogin,
   ownerPasswordSetup,
@@ -929,6 +930,13 @@ function NoAccess({
   // 连不上时登不进去，「房主登录」入口先不给
   const reachable = reason !== "unreachable";
   const ownerPanel = reachable && showOwner === "password";
+  const localHint = isLocalBrowserHost(window.location.hostname) ? (
+    <p className="fine-print access-owner-hint">
+      {t(
+        "在这台电脑上运行 `hive open` 可直接以房主身份打开；或用启动日志里的一次性链接设置房主密码",
+      )}
+    </p>
+  ) : null;
   return (
     <>
       <div className="login-form-heading">
@@ -970,6 +978,7 @@ function NoAccess({
               </Button>
             </>
           )}
+          {localHint}
           <Button
             variant="link"
             className="access-owner-link"
@@ -986,7 +995,10 @@ function NoAccess({
           </Button>
         </>
       ) : showOwner === "token" && reachable ? (
-        <OwnerTokenForm onJoinToken={onJoinToken} onBack={() => setShowOwner("password")} />
+        <>
+          <OwnerTokenForm onJoinToken={onJoinToken} onBack={() => setShowOwner("password")} />
+          {localHint}
+        </>
       ) : reachable ? (
         <Button
           variant="secondary"

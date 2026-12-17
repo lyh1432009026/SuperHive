@@ -488,9 +488,10 @@ export function registerLocalAgentRoutes(
       });
     }
     const secure = request.protocol === "https" ? "; Secure" : "";
+    const maxAgeSeconds = 365 * 24 * 60 * 60;
     void reply.header(
       "Set-Cookie",
-      `${LOCAL_COOKIE_NAME}=${ownerToken}; Path=/; HttpOnly; SameSite=Strict${secure}`,
+      `${LOCAL_COOKIE_NAME}=${ownerToken}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Strict${secure}`,
     );
     return { ok: true };
   });

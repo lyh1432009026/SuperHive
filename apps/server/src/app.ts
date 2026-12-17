@@ -206,6 +206,7 @@ import {
   LOCAL_SECRET_FILENAME,
   checkLocalOwnerRequest,
   checkLocalRequest,
+  ensureLocalSecret,
   isLauncherRequest,
   writeLocalSecret,
 } from "./local-access.js";
@@ -1195,14 +1196,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     }),
   ];
-  const localSecret = options.localSecret ?? randomBytes(32).toString("hex");
-  registerIncidentSecret(localSecret);
   const localSecretPath =
     options.localSecretPath ??
     (options.databasePath && options.databasePath !== ":memory:"
       ? path.join(path.dirname(options.databasePath), LOCAL_SECRET_FILENAME)
       : undefined);
-  if (localSecretPath) writeLocalSecret(localSecretPath, localSecret);
+  const localSecret =
+    options.localSecret ??
+    (localSecretPath
+      ? ensureLocalSecret(localSecretPath, (reason) => app.log.warn(reason))
+      : randomBytes(32).toString("hex"));
+  registerIncidentSecret(localSecret);
+  if (options.localSecret && localSecretPath) writeLocalSecret(localSecretPath, localSecret);
   const trustLoopback = options.trustLoopback === true;
   if (trustLoopback) {
     app.log.warn(

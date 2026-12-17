@@ -3031,6 +3031,7 @@ function runApp(): void {
         path: "/",
         httpOnly: true,
         sameSite: "strict",
+        expirationDate: Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60,
       });
       return true;
     } catch {

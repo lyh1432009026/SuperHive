@@ -540,6 +540,7 @@ describe("AccessGate", () => {
       expect(ownerBtn).toBeTruthy();
       fireEvent.click(ownerBtn);
       expect(await screen.findByLabelText("房主密码")).toBeTruthy();
+      expect(await screen.findByText(/hive open/)).toBeTruthy();
     });
   });
 });

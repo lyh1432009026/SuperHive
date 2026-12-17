@@ -427,10 +427,15 @@ export async function ownerPasswordSetup(
   return result.token;
 }
 
+/** 判断主机名是否属于本机回环地址 */
+export function isLocalBrowserHost(hostname: string): boolean {
+  return /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i.test(hostname);
+}
+
 /** 明文 HTTP 且不是本机地址：密码会明文经过网络，提示配 HTTPS（不拦着） */
 export function insecurePasswordTransport(location: Pick<Location, "protocol" | "hostname">) {
   if (location.protocol !== "http:") return false;
-  return !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i.test(location.hostname);
+  return !isLocalBrowserHost(location.hostname);
 }
 
 /** 房主密码至少几个字符：和服务端一致 */

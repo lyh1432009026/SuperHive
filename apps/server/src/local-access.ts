@@ -1,5 +1,5 @@
 import { serverText, type ServerText } from "@superhive/protocol";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
@@ -225,4 +225,36 @@ export function readLocalSecret(filePath: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+const LOCAL_SECRET_PATTERN = /^[0-9a-f]{64}$/i;
+
+/**
+ * 读取或生成本机密钥文件，保证跨重启沿用同一密钥（仅在文件不存在、为空或格式无效时生成新密钥）。
+ * 格式无效时会调用 onInvalid 记录警告并重新生成，写入权限保持 POSIX 0600。
+ */
+export function ensureLocalSecret(filePath: string, onInvalid?: (reason: string) => void): string {
+  let raw: string | undefined;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      onInvalid?.(
+        `Failed to read local-secret (${error instanceof Error ? error.message : String(error)}); regenerating.`,
+      );
+    }
+  }
+  if (raw !== undefined) {
+    const trimmed = raw.trim();
+    if (LOCAL_SECRET_PATTERN.test(trimmed)) {
+      chmodSync(filePath, 0o600);
+      return trimmed;
+    }
+    if (trimmed.length > 0) {
+      onInvalid?.("local-secret file had invalid format; regenerating a new local secret.");
+    }
+  }
+  const secret = randomBytes(32).toString("hex");
+  writeLocalSecret(filePath, secret);
+  return secret;
 }

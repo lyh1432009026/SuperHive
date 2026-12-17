@@ -71,6 +71,16 @@ const stopUsage = `
   hive stop [--data-dir PATH]
 `;
 
+const openUsage = `
+用法：
+  hive open [选项]
+
+选项：
+  --data-dir PATH    数据、PID 和日志目录（默认 ~/.superhive）
+  --port PORT        指定端口（未指定时沿用正在运行的实例端口）
+  --print            只打印带房主凭证的链接，不打开浏览器（此链接等同房主凭证，请勿发给他人）
+`;
+
 const restartUsage = `
 用法：
   hive restart [选项]
@@ -454,6 +464,73 @@ function openWebUi(state: ServiceState, enabled: boolean): void {
   const local = new URL(state.healthUrl).origin;
   if (openBrowser(localBrowserUrl(local, state.dataDir)))
     console.log(`[hive] 已在默认浏览器打开 ${local}（不想自动打开可加 --no-open）`);
+}
+
+export async function openService(
+  args = process.argv.slice(3),
+  deps: { openBrowser?: (url: string) => boolean } = {},
+): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    options: {
+      "data-dir": { type: "string" },
+      port: { type: "string" },
+      print: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (parsed.values.help) {
+    console.log(openUsage);
+    return;
+  }
+
+  let requestedPort: number | undefined;
+  if (parsed.values.port !== undefined) {
+    requestedPort = Number.parseInt(parsed.values.port, 10);
+    if (!Number.isSafeInteger(requestedPort) || requestedPort < 1 || requestedPort > 65_535) {
+      throw new Error(`端口无效：${parsed.values.port}`);
+    }
+  }
+
+  const servicePaths = pathsFor(parsed.values["data-dir"]);
+  const state = await runningState(servicePaths.statePath);
+  if (!state) {
+    throw new Error("没有找到正在运行的 Hive Server，请先运行 hive start。");
+  }
+
+  const originUrl = new URL(state.healthUrl);
+  const runningPort = Number.parseInt(
+    originUrl.port || (originUrl.protocol === "https:" ? "443" : "80"),
+    10,
+  );
+  if (requestedPort !== undefined && requestedPort !== runningPort) {
+    throw new Error(
+      `指定端口 ${requestedPort} 与正在运行的 Hive 实例（${originUrl.origin}）不一致；如使用了自定义数据目录请加上 --data-dir。`,
+    );
+  }
+
+  const origin = originUrl.origin;
+  const secret = readLocalSecret(state.dataDir);
+  if (!secret && !state.startOptions?.trustLoopback) {
+    console.warn(
+      `[hive] 警告：未找到本机密钥文件（${LOCAL_SECRET_FILENAME}），将不带本机凭证打开。`,
+    );
+  }
+  const url = localBrowserUrl(origin, state.dataDir);
+  if (parsed.values.print) {
+    console.log(url);
+    console.log("[hive] 提示：以上链接等同房主凭证，请勿发给他人。");
+    return;
+  }
+
+  const launch = deps.openBrowser ?? openBrowser;
+  if (launch(url)) {
+    console.log(`[hive] 已在默认浏览器打开 ${origin}`);
+    return;
+  }
+  console.log(
+    `[hive] 无法自动打开浏览器，请在本机浏览器打开（等同房主凭证，请勿发给他人）：${url}`,
+  );
 }
 
 export async function startService(

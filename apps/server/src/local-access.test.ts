@@ -1,12 +1,13 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   LOCAL_COOKIE_NAME,
   PROXY_HEADERS,
   checkLocalOwnerRequest,
   checkLocalRequest,
+  ensureLocalSecret,
   readLocalSecret,
   writeLocalSecret,
   type LocalRequestLike,
@@ -177,5 +178,41 @@ describe("local secret file helpers", () => {
     if (process.platform !== "win32") {
       expect(statSync(file).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it("reuses valid local-secret across restarts and regenerates on empty or invalid content", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-local-ensure-"));
+    dirs.push(dir);
+    const file = path.join(dir, "local-secret");
+    const warns: string[] = [];
+
+    // 1. 不存在时生成 64 位十六进制密钥
+    const first = ensureLocalSecret(file, (msg) => warns.push(msg));
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(warns).toEqual([]);
+
+    // 2. 已存在且合法时直接沿用，并保持 0600
+    if (process.platform !== "win32") chmodSync(file, 0o644);
+    expect(ensureLocalSecret(file, (msg) => warns.push(msg))).toBe(first);
+    expect(warns).toEqual([]);
+    if (process.platform !== "win32") {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+
+    // 3. 文件为空时静默重生成
+    writeFileSync(file, "   \n");
+    const afterEmpty = ensureLocalSecret(file, (msg) => warns.push(msg));
+    expect(afterEmpty).toMatch(/^[0-9a-f]{64}$/);
+    expect(afterEmpty).not.toBe(first);
+    expect(warns).toEqual([]);
+
+    // 4. 内容格式不对（非 64 位 hex）时打 warn 并覆盖重生成
+    const warnMock = vi.fn();
+    writeFileSync(file, "too-short\n");
+    const afterInvalid = ensureLocalSecret(file, warnMock);
+    expect(afterInvalid).toMatch(/^[0-9a-f]{64}$/);
+    expect(afterInvalid).not.toBe(afterEmpty);
+    expect(warnMock).toHaveBeenCalledTimes(1);
+    expect(readLocalSecret(file)).toBe(afterInvalid);
   });
 });

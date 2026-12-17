@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   expiresSoon,
   formatRemaining,
+  isLocalBrowserHost,
   liveGuestAccess,
   parseInviteHash,
   parseLocalHash,
@@ -22,6 +23,15 @@ describe("限时邀请的前端工具", () => {
     });
     expect(parseLocalHash("#build?local=abc123")).toEqual({ secret: "abc123", nextHash: "#build" });
     expect(parseLocalHash("#build")).toEqual({ nextHash: "#build" });
+  });
+
+  it("识别本机回环主机名（用于决定是否提示 hive open）", () => {
+    expect(isLocalBrowserHost("localhost")).toBe(true);
+    expect(isLocalBrowserHost("127.0.0.1")).toBe(true);
+    expect(isLocalBrowserHost("::1")).toBe(true);
+    expect(isLocalBrowserHost("[::1]")).toBe(true);
+    expect(isLocalBrowserHost("hive.example.com")).toBe(false);
+    expect(isLocalBrowserHost("10.0.0.8")).toBe(false);
   });
 
   it("剩余时间按量级描述，不到 1 小时提醒", () => {
