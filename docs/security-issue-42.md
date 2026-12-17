@@ -95,6 +95,14 @@ Server 判断「这是不是 Server 所在电脑上的房主」时，只看网�
 - 能以当前用户身份读本机文件的程序本来就能读 `hive.sqlite` 等全部数据，这不在本修复的防护范围内。
 - 反向代理部署仍建议按文档配好转发头（`docs/usage.md` 有 nginx 示例），作为纵深防御。
 
+## 附带改动：房主入口不再依赖本机 Agent 开关
+
+修复后，经代理访问的房主只能靠房主密码、扫码或接入令牌登录，这几样都在「在其他设备登录」里设置。但这个入口原来只在本机 Agent 开着时才显示，服务端只跑 Server（`--no-local-agents`、`HIVE_LOCAL_AGENTS=0`、云服务器、沙箱）时房主找不到它，也就没法设密码或拿令牌。同一 PR 里一并拆开：
+
+- Server：`owner-devices`（列表、退出、全部退出、扫码配对）、`owner-token`、`owner-password`、`public-url` 这些接口在本机 Agent 关着时不再直接回 404，但仍按上面的「网络本机 + 凭据」或房主设备令牌（`hod_`）鉴权；`/api/local/session` 在本机 Agent 关着时下发的 `owner` 带上设备的 `deviceId`。
+- 网页：头像菜单「在其他设备登录」、设置里的「设备」页、状态栏的房主密码提示改为按房主身份显示；「Agent 运行时」「插件」和本机 Agent 管理仍只在本机 Agent 开着时出现。
+- 测试：覆盖本机 Agent 关着时，本机房主（密钥头 / Cookie）和房主设备放行，无凭据本机请求、带转发头、远端 IP、跨站 `Origin`、`joinToken` 原文、访客令牌都被拒，本机 Agent 接口仍回 404。
+
 ## 测试
 
 - 新增和更新的单元测试：`local-access.test.ts`（凭据校验、转发头名单、密钥持久化与损坏重建）、`access.test.ts`（无凭据不返回 `joinToken`、exchange 的 401/403/429、Cookie 属性、`--trust-loopback`）、`service-open.test.ts`（`hive open` 与 `#local=` 链接）、`access-gate.test.tsx`（片段兑换并清掉地址栏）、`local-hive.test.ts`、`file-picker.test.ts` 等，另有约 40 个已有 Server 测试按新鉴权补了凭据。
