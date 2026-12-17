@@ -122,6 +122,7 @@ import {
   currentQuitReason,
   needsQuitConfirm,
   quitPromptTexts,
+  readStopImpact,
   updateHiveBlockedText,
   updateHiveConfirmTexts,
   trayMenuItems,
@@ -384,6 +385,28 @@ function runApp(): void {
   let quitting = false;
   let shutdownDone = false;
   const dataDir = superhiveHome();
+  let secretDataDir = dataDir;
+  const readConnectedLocalSecret = (): string | undefined => {
+    try {
+      const value = readFileSync(path.join(secretDataDir, "local-secret"), "utf8").trim();
+      return value || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const setDevSecretDir = (repo: string | undefined) => {
+    if (repo) {
+      const legacyDir = path.join(repo, "apps", "server", "data");
+      if (
+        existsSync(path.join(legacyDir, "hive.sqlite")) &&
+        existsSync(path.join(legacyDir, "local-secret"))
+      ) {
+        secretDataDir = legacyDir;
+        return;
+      }
+    }
+    secretDataDir = dataDir;
+  };
 
   // ---------- 终端 ----------
   let ptySpawn: PtySpawn | undefined;
@@ -480,7 +503,11 @@ function runApp(): void {
 
   // ---------- 输入框「添加附件」：系统选文件窗口默认打开房间工作区 ----------
   // 网页只给房间 ID；起始目录由主进程自己向本机 Hive 查，选中的文件按上传上限读回去
-  const roomWorkspace = createWorkspaceLookup({ origin: () => allowedOrigin, fetch });
+  const roomWorkspace = createWorkspaceLookup({
+    origin: () => allowedOrigin,
+    fetch,
+    localSecret: readConnectedLocalSecret,
+  });
   ipcMain.handle(
     IPC.pickFiles,
     createPickFilesHandler<IpcMainInvokeEvent>({
@@ -648,28 +675,6 @@ function runApp(): void {
       proxy: () => network?.current(),
     });
     return installer;
-  };
-  let secretDataDir = dataDir;
-  const readConnectedLocalSecret = (): string | undefined => {
-    try {
-      const value = readFileSync(path.join(secretDataDir, "local-secret"), "utf8").trim();
-      return value || undefined;
-    } catch {
-      return undefined;
-    }
-  };
-  const setDevSecretDir = (repo: string | undefined) => {
-    if (repo) {
-      const legacyDir = path.join(repo, "apps", "server", "data");
-      if (
-        existsSync(path.join(legacyDir, "hive.sqlite")) &&
-        existsSync(path.join(legacyDir, "local-secret"))
-      ) {
-        secretDataDir = legacyDir;
-        return;
-      }
-    }
-    secretDataDir = dataDir;
   };
 
   // 「重启以更新」前先看本机 Agent 有没有在执行任务（口径和网页版更新一致，见 restart-gate.ts）；
@@ -3227,7 +3232,12 @@ function runApp(): void {
   let startHidden = false;
   let tray: Tray | undefined;
   /** 退出前查会断掉什么：等不了太久，查不到就按「不知道」说 */
-  const quickHive = createLocalHiveGet({ origin: () => owned?.origin, fetch, timeoutMs: 2_000 });
+  const quickHive = createLocalHiveGet({
+    origin: () => owned?.origin,
+    fetch,
+    localSecret: readConnectedLocalSecret,
+    timeoutMs: 2_000,
+  });
 
   const readTextFile = (file: string): string | undefined => {
     try {
@@ -3603,17 +3613,7 @@ function runApp(): void {
 
   /** 停掉自带的 Hive 会断掉什么（查不到的项是 undefined） */
   async function stopImpact(): Promise<QuitImpact> {
-    const body = (await quickHive("/api/local/stop-impact")) as
-      Record<keyof QuitImpact, unknown> | undefined;
-    const count = (key: keyof QuitImpact) =>
-      typeof body?.[key] === "number" ? (body[key] as number) : undefined;
-    return {
-      localAgents: count("localAgents"),
-      imConnections: count("imConnections"),
-      otherAgents: count("otherAgents"),
-      remoteDevices: count("remoteDevices"),
-      schedules: count("schedules"),
-    };
+    return readStopImpact(quickHive);
   }
 
   /** 人主动退出、Hive 归桌面端管时：先说清退出会断掉什么，可以选「只关窗口，留在后台」 */

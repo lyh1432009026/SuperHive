@@ -465,7 +465,7 @@ hive --data-dir /srv/superhive
 
 端口被别的程序占着时（Cloudflare Wrangler 的本地开发服务器、RStudio Server 默认也用 8787，SSH 端口转发也可能占着它），`hive start` 不会自己换端口，免得别人手里的地址和邀请链接打不开：它说明端口已经被别的程序占用，并给出一个现在空着的端口，照着加 `--port` 再启动，或者先关掉占着的程序。`hive restart --port` 换到被占的端口时也这样报错，正在运行的 Hive 不会先被停掉。桌面客户端判断 8787 空不空时，把只占了 127.0.0.1 的程序也算上，被占时自己往后换到 8788、8789……
 
-`hive start` 默认会用浏览器打开本机网页（`http://127.0.0.1:8787`，房主身份）；SSH、CI、没有图形界面或 `BROWSER=none` 时不打开。关掉页面后可随时运行 `hive open`（支持 `--data-dir`、`--port`，默认沿用运行中的实例；加 `--print` 只打印带凭证的链接，该链接等同房主权限，请勿发给他人）。`restart` 默认不再新开标签页，要打开加 `--open`。
+`hive start` 默认会用浏览器打开本机网页（`http://127.0.0.1:8787`，房主身份）；SSH、CI、没有图形界面或 `BROWSER=none` 时不打开。关掉页面后可随时运行 `hive open`（支持 `--data-dir`、`--port`，默认沿用运行中的实例；加 `--print` 只打印带凭证的链接，该链接等同房主权限，请勿发给他人）。`restart` 默认不再新开标签页，要打开加 `--open`。注意 `hive start` 自动打开和 `hive open` 会把带 `#local=<密钥>` 的链接作为参数传给浏览器或 `cmd` 进程，同机上能查看进程启动参数的其他程序可能看到该凭证。
 
 ### 更新
 
@@ -536,6 +536,7 @@ npx superhive@latest restart
   ```
 
 - **本机认证与 `--trust-loopback` 风险**：默认情况下，只有同时来自本机回环/网卡地址（且不带代理/CDN 转发头）并携带数据目录 `local-secret` 文件里的本机密钥（跨重启沿用；`hive start`、`hive open` 和桌面客户端会自动带上并换成长期有效的 `HttpOnly; SameSite=Strict` cookie）的请求才会被认作本机房主。升级后如果直接在浏览器手动输入 `http://localhost:8787` 打开页面（未带本机密钥），会先显示「房主登录」，可输入房主密码 / Join Token 登录，或在本机终端运行 `hive open` 直接打开。纯 TCP 转发（`frp` tcp 模式、`ssh -R`、`socat`、端口映射）或未加转发头的反向代理会让外网请求到达 Server 时也表现为 `127.0.0.1` 且可伪造 `Host`，因此**不要**在这类部署下开启 `--trust-loopback`（`HIVE_TRUST_LOOPBACK=1`）；`--trust-loopback` 默认关闭，仅在确认前面没有任何代理或转发的纯单机环境才可作为兼容选项开启。
+- **本机密钥轮换 / 吊销与残余风险**：`local-secret` 和兑换出的 `hive_local` cookie（有效期 1 年）都是长期凭证。如果怀疑密钥或链接已泄露，**必须先停掉 Server，删掉数据目录里的 `local-secret` 文件，再重新启动 Server**；重启后会生成新密钥，所有旧 cookie 和旧 `#local=` 链接立即失效。注意：Server 运行期间只删 `local-secret` 不会改变内存里正在生效的密钥，必须重启才有效。另需注意，`hive open`（及 `hive start` 自动打开）会把带 `#local=<密钥>` 的链接作为命令行参数传给 `cmd` 或浏览器进程（打不开浏览器时也会在终端打印完整链接），因此本机上能看到进程参数的程序可能读到该凭证。
 - HTTP 局域网也支持网页的命令复制；公网部署仍建议使用 HTTPS。
 
 浏览器和 Agent 只需要能访问 Hive Server，不需要参与者之间互相直连。

@@ -140,6 +140,13 @@ describe("openService (hive open)", () => {
     await expect(
       openService(["--data-dir", dir, "--port", String(port + 1)], { openBrowser: () => true }),
     ).rejects.toThrow("不一致");
+
+    // 5. 自动打开浏览器失败时打印链接并带上同样警示
+    logs.length = 0;
+    await openService(["--data-dir", dir], { openBrowser: () => false });
+    const fallbackOutput = logs.join("\n");
+    expect(fallbackOutput).toContain(expectedUrl);
+    expect(fallbackOutput).toContain("等同房主凭证，请勿发给他人");
   });
 
   it("prompts to run hive start when server is not running", async () => {

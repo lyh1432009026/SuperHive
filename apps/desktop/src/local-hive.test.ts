@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { needsQuitConfirm, readStopImpact } from "./background.js";
 import { createLocalHiveGet, type FetchLike } from "./local-hive.js";
 import { busyAgentNames } from "./restart-gate.js";
 
@@ -71,5 +72,54 @@ describe("createLocalHiveGet", () => {
       { url: `${origin}/api/local/agents`, owner: "secret-v1" },
       { url: `${origin}/api/local/agents`, owner: "secret-v2" },
     ]);
+  });
+
+  it("默认鉴权下传入 localSecret 时，stop-impact 能拿到真实影响数量（未传时拿不到）", async () => {
+    const serverSecret = "a1".repeat(32);
+    const impactCounts = {
+      localAgents: 2,
+      imConnections: 1,
+      otherAgents: 0,
+      remoteDevices: 1,
+      schedules: 3,
+    };
+    const defaultAuthFetch = vi.fn<FetchLike>(async (url, init) => {
+      const owner = init?.headers?.["x-hive-owner"];
+      if (url === `${origin}/api/local/session`) {
+        return owner === serverSecret
+          ? jsonResponse(200, { enabled: true, mode: "local", ownerToken: serverSecret })
+          : jsonResponse(200, {
+              enabled: false,
+              mode: "local",
+              reason: "error.local.credentialRequired",
+            });
+      }
+      if (url === `${origin}/api/local/stop-impact`) {
+        if (owner !== serverSecret) return jsonResponse(401, { error: "Unauthorized" });
+        return jsonResponse(200, impactCounts);
+      }
+      return jsonResponse(404, {});
+    });
+
+    const quickHiveWithSecret = createLocalHiveGet({
+      origin: () => origin,
+      fetch: defaultAuthFetch,
+      localSecret: () => serverSecret,
+    });
+    const impact = await readStopImpact(quickHiveWithSecret);
+    expect(impact).toEqual(impactCounts);
+    expect(needsQuitConfirm({ owned: true, reason: "user", impact })).toBe(true);
+
+    const quickHiveWithoutSecret = createLocalHiveGet({
+      origin: () => origin,
+      fetch: defaultAuthFetch,
+    });
+    expect(await readStopImpact(quickHiveWithoutSecret)).toEqual({
+      localAgents: undefined,
+      imConnections: undefined,
+      otherAgents: undefined,
+      remoteDevices: undefined,
+      schedules: undefined,
+    });
   });
 });

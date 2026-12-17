@@ -528,9 +528,8 @@ export async function openService(
     console.log(`[hive] 已在默认浏览器打开 ${origin}`);
     return;
   }
-  console.log(
-    `[hive] 无法自动打开浏览器，请在本机浏览器打开（等同房主凭证，请勿发给他人）：${url}`,
-  );
+  console.log(`[hive] 无法自动打开浏览器，请在本机浏览器打开：${url}`);
+  console.log("[hive] 提示：以上链接等同房主凭证，请勿发给他人。");
 }
 
 export async function startService(
