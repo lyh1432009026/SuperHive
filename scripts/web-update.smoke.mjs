@@ -61,7 +61,10 @@ function state() {
 }
 
 async function api(route, payload, method = payload ? "POST" : "GET") {
-  const session = await fetch(`${base}/api/local/session`).then((response) => response.json());
+  const localSecret = fs.readFileSync(path.join(dataDir, "local-secret"), "utf8").trim();
+  const session = await fetch(`${base}/api/local/session`, {
+    headers: { "x-hive-owner": localSecret },
+  }).then((response) => response.json());
   const response = await fetch(`${base}${route}`, {
     method,
     headers: {

@@ -48,4 +48,28 @@ describe("createLocalHiveGet", () => {
     });
     expect(await broken("/api/local/agents")).toBeUndefined();
   });
+
+  it("优先从 local-secret 读取密钥，401 时重新读取一次并重试", async () => {
+    let currentSecret = "secret-v1";
+    const calls: Array<{ url: string; owner?: string }> = [];
+    const retryFetch = vi.fn<FetchLike>(async (url, init) => {
+      const owner = init?.headers?.["x-hive-owner"];
+      calls.push({ url, ...(owner ? { owner } : {}) });
+      if (owner === "secret-v1") {
+        currentSecret = "secret-v2";
+        return jsonResponse(401, { error: "restarted" });
+      }
+      return jsonResponse(200, { agents: [] });
+    });
+    const retryGet = createLocalHiveGet({
+      origin: () => origin,
+      fetch: retryFetch,
+      localSecret: () => currentSecret,
+    });
+    expect(await retryGet("/api/local/agents")).toEqual({ agents: [] });
+    expect(calls).toEqual([
+      { url: `${origin}/api/local/agents`, owner: "secret-v1" },
+      { url: `${origin}/api/local/agents`, owner: "secret-v2" },
+    ]);
+  });
 });

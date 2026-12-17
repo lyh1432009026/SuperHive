@@ -1,11 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { expiresSoon, formatRemaining, liveGuestAccess, parseInviteHash } from "./access-api";
+import {
+  expiresSoon,
+  formatRemaining,
+  liveGuestAccess,
+  parseInviteHash,
+  parseLocalHash,
+} from "./access-api";
 
 describe("限时邀请的前端工具", () => {
   it("从地址栏解析房间与邀请令牌", () => {
     expect(parseInviteHash("#build?invite=hvi_abc")).toEqual({ roomId: "build", token: "hvi_abc" });
     expect(parseInviteHash("#build")).toEqual({ roomId: "build" });
     expect(parseInviteHash("")).toEqual({});
+  });
+
+  it("解析 #local=<密钥> 并生成清掉密钥后的 hash", () => {
+    expect(parseLocalHash("#local=abc123")).toEqual({ secret: "abc123", nextHash: "" });
+    expect(parseLocalHash("#build?local=abc123&invite=hvi_1")).toEqual({
+      secret: "abc123",
+      nextHash: "#build?invite=hvi_1",
+    });
+    expect(parseLocalHash("#build?local=abc123")).toEqual({ secret: "abc123", nextHash: "#build" });
+    expect(parseLocalHash("#build")).toEqual({ nextHash: "#build" });
   });
 
   it("剩余时间按量级描述，不到 1 小时提醒", () => {

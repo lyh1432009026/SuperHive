@@ -514,6 +514,21 @@ npx superhive@latest restart
 - 防火墙：首次监听时允许 Node.js 接受私有网络连接；访客 Wi-Fi 可能启用客户端隔离。
 - 桌面客户端默认允许局域网设备访问（监听所有网卡），新装和从老版本升级上来都一样，Windows 第一次运行、每次升级后会弹一次防火墙窗口，点「允许」就行。只在这台电脑上用的话，可以在设置「设备」（或头像菜单「在其他设备登录」）里关掉「允许局域网设备访问」，内置 Server 会换成只听本机重启一次，Agent 不会断开；关掉后不给登录二维码，选择会记住。Windows 上开关开着时会只读检查防火墙，还没放行或被拦截（比如弹窗时点了取消）时在设备页提示去「允许应用通过防火墙」里放行，并给出程序路径；客户端不会自己改防火墙规则。命令行版（`hive start`）不受影响，仍按 `--host` 默认监听 `0.0.0.0`。
 - 公网：建议使用反向代理提供 HTTPS/WSS，并设置 `--public-url https://hive.example.com`。Token 是共享 Join Token，不是完整账户系统；公网部署请额外配置访问控制。
+- **反向代理示例（nginx）**：反向代理必须传递标准转发头并支持 WebSocket，否则客户端来源和升级连接会异常：
+
+  ```nginx
+  location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+  ```
+
+- **本机认证与 `--trust-loopback` 风险**：默认情况下，只有同时来自本机回环/网卡地址（且不带代理/CDN 转发头）并携带数据目录 `local-secret` 文件里的本机密钥（`hive start` 和桌面客户端会自动带上并换成 `HttpOnly; SameSite=Strict` cookie）的请求才会被认作本机房主。升级后如果直接在浏览器手动输入 `http://localhost:8787` 打开页面（未带本机密钥），会先显示「房主登录」，输入一次房主密码或 Join Token 即可进入。纯 TCP 转发（`frp` tcp 模式、`ssh -R`、`socat`、端口映射）或未加转发头的反向代理会让外网请求到达 Server 时也表现为 `127.0.0.1` 且可伪造 `Host`，因此**不要**在这类部署下开启 `--trust-loopback`（`HIVE_TRUST_LOOPBACK=1`）；`--trust-loopback` 默认关闭，仅在确认前面没有任何代理或转发的纯单机环境才可作为兼容选项开启。
 - HTTP 局域网也支持网页的命令复制；公网部署仍建议使用 HTTPS。
 
 浏览器和 Agent 只需要能访问 Hive Server，不需要参与者之间互相直连。

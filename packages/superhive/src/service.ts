@@ -33,6 +33,8 @@ type ServiceStartOptions = {
   publicUrl?: string;
   /** 仅在关闭时记录 false，restart 时沿用 */
   localAgents?: false;
+  /** 仅在开启时记录 true，restart / autostart 时沿用 */
+  trustLoopback?: true;
 };
 
 export type ServiceState = {
@@ -59,6 +61,7 @@ const startUsage = `
   --public-url URL   对外访问地址；反向代理或多网卡时使用
   --token TOKEN      固定 Join Token；默认首次启动时自动生成
   --no-local-agents  关闭网页上的"在本机启动 Agent"
+  --trust-loopback   恢复旧版"回环地址即认房主"（仅限无任何转发的纯单机环境；有代理/TCP 转发时切勿开启）
   --foreground       在前台运行，不启动后台进程
   --no-open          启动后不自动用默认浏览器打开网页
 `;
@@ -86,6 +89,8 @@ const restartUsage = `
   --token TOKEN      更新固定 Join Token
   --no-local-agents  关闭网页上的"在本机启动 Agent"
   --local-agents     重新开启网页上的"在本机启动 Agent"
+  --trust-loopback   恢复旧版"回环地址即认房主"（仅限无任何转发的纯单机环境）
+  --no-trust-loopback 关闭 --trust-loopback，恢复默认按本机密钥认房主
   --open             重启后用默认浏览器打开网页（默认不打开，已开着的页面刷新即可）
   --foreground       重启后在前台运行
   --wait             交接不了时不问，等本机 Agent 手上的任务做完再重启（最多 30 分钟）
@@ -136,6 +141,7 @@ function readState(statePath: string): ServiceState | undefined {
             port: rawStartOptions.port,
             ...(rawStartOptions.publicUrl ? { publicUrl: rawStartOptions.publicUrl } : {}),
             ...(rawStartOptions.localAgents === false ? { localAgents: false as const } : {}),
+            ...(rawStartOptions.trustLoopback === true ? { trustLoopback: true as const } : {}),
           }
         : undefined;
     return {
@@ -426,10 +432,27 @@ export function openBrowser(url: string, env: NodeJS.ProcessEnv = process.env): 
   }
 }
 
+export const LOCAL_SECRET_FILENAME = "local-secret";
+
+/** 读取数据目录下的本机密钥文件；不存在或为空时返回 undefined */
+export function readLocalSecret(dataDir: string): string | undefined {
+  try {
+    const value = readFileSync(path.join(dataDir, LOCAL_SECRET_FILENAME), "utf8").trim();
+    return value || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function localBrowserUrl(origin: string, dataDir: string): string {
+  const secret = readLocalSecret(dataDir);
+  return secret ? `${origin}/#local=${encodeURIComponent(secret)}` : origin;
+}
+
 function openWebUi(state: ServiceState, enabled: boolean): void {
   if (!enabled) return;
   const local = new URL(state.healthUrl).origin;
-  if (openBrowser(local))
+  if (openBrowser(localBrowserUrl(local, state.dataDir)))
     console.log(`[hive] 已在默认浏览器打开 ${local}（不想自动打开可加 --no-open）`);
 }
 
@@ -449,6 +472,7 @@ export async function startService(
       "public-url": { type: "string" },
       token: { type: "string" },
       "no-local-agents": { type: "boolean", default: false },
+      "trust-loopback": { type: "boolean", default: false },
       foreground: { type: "boolean", default: false },
       "no-open": { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
@@ -506,6 +530,7 @@ async function startLocked(
       "public-url"?: string | undefined;
       token?: string | undefined;
       "no-local-agents"?: boolean | undefined;
+      "trust-loopback"?: boolean | undefined;
       foreground?: boolean | undefined;
     };
   },
@@ -559,7 +584,13 @@ async function startLocked(
     ...(parsed.values["public-url"] ? { HIVE_PUBLIC_URL: parsed.values["public-url"] } : {}),
     ...(parsed.values.token ? { HIVE_TOKEN: parsed.values.token } : {}),
     ...(parsed.values["no-local-agents"] ? { HIVE_LOCAL_AGENTS: "0" } : {}),
+    ...(parsed.values["trust-loopback"] ? { HIVE_TRUST_LOOPBACK: "1" } : {}),
   };
+  if (parsed.values["trust-loopback"]) {
+    console.warn(
+      "[hive] 警告：已开启 --trust-loopback，回环地址且无代理头的请求会被直接认作房主；前面有反向代理或纯 TCP 转发时请勿开启。",
+    );
+  }
 
   if (parsed.values.foreground) {
     Object.assign(process.env, serverEnv);
@@ -577,6 +608,7 @@ async function startLocked(
         port,
         ...(parsed.values["public-url"] ? { publicUrl: parsed.values["public-url"] } : {}),
         ...(parsed.values["no-local-agents"] ? { localAgents: false as const } : {}),
+        ...(parsed.values["trust-loopback"] ? { trustLoopback: true as const } : {}),
       },
     };
     writeState(servicePaths.statePath, state);
@@ -642,6 +674,7 @@ async function startLocked(
       port,
       ...(parsed.values["public-url"] ? { publicUrl: parsed.values["public-url"] } : {}),
       ...(parsed.values["no-local-agents"] ? { localAgents: false as const } : {}),
+      ...(parsed.values["trust-loopback"] ? { trustLoopback: true as const } : {}),
     },
   };
   writeState(servicePaths.statePath, state);
@@ -752,6 +785,7 @@ export function savedStartArgs(dataDir?: string): string[] {
   if (options && options.port !== 8787) args.push("--port", String(options.port));
   if (options?.publicUrl) args.push("--public-url", options.publicUrl);
   if (options?.localAgents === false) args.push("--no-local-agents");
+  if (options?.trustLoopback) args.push("--trust-loopback");
   if (dataDir) args.push("--data-dir", servicePaths.dataDir);
   return args;
 }
@@ -779,6 +813,8 @@ export async function restartService(args = process.argv.slice(3)): Promise<void
       token: { type: "string" },
       "no-local-agents": { type: "boolean" },
       "local-agents": { type: "boolean" },
+      "trust-loopback": { type: "boolean" },
+      "no-trust-loopback": { type: "boolean" },
       foreground: { type: "boolean", default: false },
       open: { type: "boolean", default: false },
       force: { type: "boolean", default: false },
@@ -804,6 +840,10 @@ export async function restartService(args = process.argv.slice(3)): Promise<void
     ? false
     : (parsed.values["no-local-agents"] ?? previousOptions?.localAgents === false);
   if (localAgentsOff) startArgs.push("--no-local-agents");
+  const trustLoopback = parsed.values["no-trust-loopback"]
+    ? false
+    : (parsed.values["trust-loopback"] ?? previousOptions?.trustLoopback === true);
+  if (trustLoopback) startArgs.push("--trust-loopback");
   if (parsed.values.foreground) startArgs.push("--foreground");
   // 重启时网页多半已经开着（刷新即可），默认不再新开一个标签页
   if (!parsed.values.open) startArgs.push("--no-open");

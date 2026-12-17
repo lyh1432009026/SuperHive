@@ -163,7 +163,14 @@ describe("local agent routes", () => {
       },
     });
     closeApp = () => app.close();
-    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+    const localSecret = (app as unknown as { localSecret: string }).localSecret;
+    const session = (
+      await app.inject({
+        method: "GET",
+        url: "/api/local/session",
+        headers: { "x-hive-owner": localSecret },
+      })
+    ).json() as {
       enabled: boolean;
       ownerToken?: string;
     };
@@ -398,7 +405,14 @@ describe("local agent routes", () => {
       localAgents: { cli, serverUrl: "http://127.0.0.1:8787", spawn: fakeSpawner().spawn, probe },
     });
     closeApp = () => app.close();
-    const { ownerToken } = (await app.inject({ method: "GET", url: "/api/local/session" })).json();
+    const localSecret = (app as unknown as { localSecret: string }).localSecret;
+    const { ownerToken } = (
+      await app.inject({
+        method: "GET",
+        url: "/api/local/session",
+        headers: { "x-hive-owner": localSecret },
+      })
+    ).json();
     const pair = (
       await app.inject({
         method: "POST",
@@ -493,8 +507,23 @@ describe("local agent routes", () => {
   it("is disabled when the server was started without local agents", async () => {
     const app = await buildApp({ databasePath: ":memory:", staticDir: "/definitely-not-present" });
     closeApp = () => app.close();
-    // 本机来的房主照样拿到凭证：消息保留、数据占用这些不用本机 Agent 的房主操作还能用（见 room-retention-routes.test.ts）
+    const localSecret = (app as unknown as { localSecret: string }).localSecret;
+    // 无本机凭证时不给 ownerToken
     expect((await app.inject({ method: "GET", url: "/api/local/session" })).json()).toEqual({
+      enabled: false,
+      reason: "本机 Agent 已在服务端关闭。",
+      reasonText: { key: "error.localAgent.disabled" },
+    });
+    // 本机来的房主照样拿到凭证：消息保留、数据占用这些不用本机 Agent 的房主操作还能用（见 room-retention-routes.test.ts）
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/local/session",
+          headers: { "x-hive-owner": localSecret },
+        })
+      ).json(),
+    ).toEqual({
       enabled: false,
       reason: "本机 Agent 已在服务端关闭。",
       reasonText: { key: "error.localAgent.disabled" },

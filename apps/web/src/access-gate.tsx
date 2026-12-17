@@ -16,6 +16,8 @@ import {
   ownerTokenLogin,
   parseHandoffHash,
   parseInviteHash,
+  parseLocalHash,
+  exchangeLocalSecret,
   previewInvite,
   redeemHandoff,
   redeemInvite,
@@ -161,11 +163,28 @@ export function AccessGate() {
       const timeout = window.setTimeout(() => controller.abort(), 8_000);
       const invite = parseInviteHash(window.location.hash);
       const handoff = parseHandoffHash(window.location.hash);
+      const localHash = parseLocalHash(window.location.hash);
       const login = new URLSearchParams(window.location.search).get("login") ?? undefined;
       const setup = new URLSearchParams(window.location.search).get("setup") ?? undefined;
       const guestToken = localStorage.getItem(GUEST_TOKEN_KEY) ?? undefined;
       let ownerToken = localStorage.getItem(OWNER_TOKEN_KEY) ?? undefined;
       try {
+        // 本机启动链接带来的 #local=<密钥>：立刻从地址栏清掉，再 POST 换成 HttpOnly cookie
+        if (localHash.secret) {
+          window.history.replaceState(
+            window.history.state,
+            "",
+            localHash.nextHash || `${window.location.pathname}${window.location.search}`,
+          );
+          const exchanged = await exchangeLocalSecret(base, localHash.secret, controller.signal)
+            .then(() => true)
+            .catch(() => false);
+          if (reevaluate.current) return;
+          if (exchanged) {
+            localStorage.removeItem(OWNER_TOKEN_KEY);
+            ownerToken = undefined;
+          }
+        }
         // 旧版网页在别的电脑上存的是接入令牌原文：先换成房主设备会话，网页不再留着原文。
         // 换不成（Server 是旧版、令牌换过、一时连不上）就照旧用它，下次打开再换
         if (ownerToken && !isOwnerDeviceToken(ownerToken) && !guestToken && !login) {

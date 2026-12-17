@@ -649,12 +649,36 @@ function runApp(): void {
     });
     return installer;
   };
+  let secretDataDir = dataDir;
+  const readConnectedLocalSecret = (): string | undefined => {
+    try {
+      const value = readFileSync(path.join(secretDataDir, "local-secret"), "utf8").trim();
+      return value || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const setDevSecretDir = (repo: string | undefined) => {
+    if (repo) {
+      const legacyDir = path.join(repo, "apps", "server", "data");
+      if (
+        existsSync(path.join(legacyDir, "hive.sqlite")) &&
+        existsSync(path.join(legacyDir, "local-secret"))
+      ) {
+        secretDataDir = legacyDir;
+        return;
+      }
+    }
+    secretDataDir = dataDir;
+  };
+
   // 「重启以更新」前先看本机 Agent 有没有在执行任务（口径和网页版更新一致，见 restart-gate.ts）；
   // 连着别人起的 Hive 时也问得到（换 Server 前数本机 Agent 用，见 version-skew.ts）
   const localHive = createLocalHiveGet({
     origin: () =>
       owned?.origin ?? (serverInfo?.kind === "connected" ? serverInfo.origin : undefined),
     fetch,
+    localSecret: readConnectedLocalSecret,
     timeoutMs: 5_000,
   });
   /** 往本机 Hive 写的（把访客身份同步过去，见 guest-rooms-sync.ts） */
@@ -662,6 +686,7 @@ function runApp(): void {
     origin: () =>
       owned?.origin ?? (serverInfo?.kind === "connected" ? serverInfo.origin : undefined),
     fetch,
+    localSecret: readConnectedLocalSecret,
     timeoutMs: 15_000,
   });
   /** 访客身份同步给本机 Hive（网页版侧栏也列出这些房间）；joinDeps 建好后才有（在下面 joinDeps 那里放进来） */
@@ -2567,6 +2592,7 @@ function runApp(): void {
   /** 正在起的自带 Server（接管别人起的到一半、刚开机）：退出应用时等它起完再停，别留下没人管的 */
   let startingOwned: Promise<OwnedServer> | undefined;
   async function launchOwned(port: number, host?: string): Promise<OwnedServer> {
+    secretDataDir = dataDir;
     const starting = startServer({
       fork,
       serverEntry: path.join(superhiveRoot, "dist", "server", "index.js"),
@@ -2679,6 +2705,9 @@ function runApp(): void {
       start: (port) => launchOwned(port),
     });
     if (found.kind === "existing") {
+      if (found.state?.dataDir) secretDataDir = found.state.dataDir;
+      else if (found.source === "dev") setDevSecretDir(found.dev?.repo);
+      else secretDataDir = dataDir;
       onPhase("connecting");
       console.log(`[superhive-desktop] ${t("connectedExisting", { origin: found.origin })}`);
       serverInfo = {
@@ -2966,7 +2995,13 @@ function runApp(): void {
           pushLan();
           refreshTray();
           if (successor.state) watchExternal(successor.state);
-          if (successor.origin === allowedOrigin) return; // 同一个地址：网页自己会重连
+          secretDataDir = successor.state?.dataDir ?? dataDir;
+          if (successor.origin === allowedOrigin) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              void syncLocalCookie(mainWindow, successor.origin);
+            }
+            return; // 同一个地址：网页自己会重连
+          }
           if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
           showSplash(mainWindow, "connecting");
           openHive(mainWindow, successor.origin);
@@ -2985,14 +3020,37 @@ function runApp(): void {
       });
   }
 
+  async function syncLocalCookie(window: BrowserWindow, origin: string): Promise<boolean> {
+    const secret = readConnectedLocalSecret();
+    if (!secret) return true;
+    try {
+      await window.webContents.session.cookies.set({
+        url: origin,
+        name: "hive_local",
+        value: secret,
+        path: "/",
+        httpOnly: true,
+        sameSite: "strict",
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** 在主窗口里载入本机 Hive 的网页（加载层还盖着，网页画好了再退场） */
   function openHive(window: BrowserWindow, origin: string): void {
     if (!isLoopbackOrigin(origin)) throw new Error(`Refusing non-loopback origin ${origin}`);
     allowedOrigin = origin;
     splash?.controller.setPhase("loading");
     buildMenu();
-    // 网页在加载层下面载入；preload 载入时向主进程要地址，换了地址也不用重建窗口
-    void window.loadURL(origin).catch(() => undefined);
+    // 网页在加载层下面载入；先种好本机 HttpOnly cookie（写失败则回退到 #local= fragment），换了地址也不用重建窗口
+    void syncLocalCookie(window, origin).then((cookieReady) => {
+      if (window.isDestroyed()) return;
+      const secret = !cookieReady ? readConnectedLocalSecret() : undefined;
+      const target = secret ? `${origin}/#local=${encodeURIComponent(secret)}` : origin;
+      void window.loadURL(target).catch(() => undefined);
+    });
   }
 
   let booting = false;

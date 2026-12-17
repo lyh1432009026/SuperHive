@@ -90,12 +90,20 @@ function startGuestProxy(): Promise<http.Server> {
   return new Promise((resolve) => server.listen(guestPort, "127.0.0.1", () => resolve(server)));
 }
 
+function remoteLocalSecret(): string {
+  return readFileSync(path.join(remoteDir, "local-secret"), "utf8").trim();
+}
+
 /** 在对方 Hive 那台电脑上点的（本机会话的房主口令，和那边的网页一样） */
 async function hostApi<T = Record<string, unknown>>(
   pathname: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
-  const session = (await (await fetch(`${remoteOrigin}/api/local/session`)).json()) as {
+  const session = (await (
+    await fetch(`${remoteOrigin}/api/local/session`, {
+      headers: { "x-hive-owner": remoteLocalSecret() },
+    })
+  ).json()) as {
     ownerToken: string;
   };
   const response = await fetch(`${remoteOrigin}${pathname}`, {
@@ -108,7 +116,11 @@ async function hostApi<T = Record<string, unknown>>(
 }
 
 async function invite(roomId = "general"): Promise<string> {
-  const meta = (await (await fetch(`${remoteOrigin}/api/meta`)).json()) as { joinToken: string };
+  const meta = (await (
+    await fetch(`${remoteOrigin}/api/meta`, {
+      headers: { "x-hive-owner": remoteLocalSecret() },
+    })
+  ).json()) as { joinToken: string };
   const response = await fetch(`${remoteOrigin}/api/rooms/${roomId}/invites`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${meta.joinToken}` },
