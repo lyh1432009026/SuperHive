@@ -599,6 +599,7 @@ export function useLocalAgents(
   const loadSession = useCallback(async () => {
     try {
       const response = await fetch(`${base}/api/local/session`, {
+        credentials: "include",
         ...(deviceToken ? { headers: { Authorization: `Bearer ${deviceToken}` } } : {}),
       });
       const value = response.ok
@@ -626,6 +627,7 @@ export function useLocalAgents(
   const request = useCallback(
     async (path: string, init: RequestInit = {}, extra: Record<string, string> = {}) => {
       const response = await fetch(`${base}${path}`, {
+        credentials: "include",
         ...init,
         headers: {
           ...(credentialMode === "device" && deviceRef.current
@@ -640,12 +642,15 @@ export function useLocalAgents(
         // 设备被退出或会话过期：本机功能整体收起，停掉轮询
         if (error.code === "DEVICE_SESSION_INVALID") {
           setSession({ enabled: false, reason: error.message });
+        } else if (response.status === 401 && credentialMode === "local" && tokenRef.current) {
+          tokenRef.current = undefined;
+          void loadSession();
         }
         throw error;
       }
       return response;
     },
-    [base, credentialMode],
+    [base, credentialMode, loadSession],
   );
 
   const worktrees = useCallback(

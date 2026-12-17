@@ -7,7 +7,7 @@ import {
   type ServerText,
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody } from "./texts.js";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -70,7 +70,15 @@ import { registerIncidentSecret } from "./incidents.js";
 import { ProxySettingsError } from "./network-proxy.js";
 import { PublicUrlError } from "./public-url-setting.js";
 import type { OwnerDevice } from "./owner-devices.js";
-import { checkLocalRequest, type LocalCheck } from "./local-access.js";
+import {
+  LOCAL_COOKIE_NAME,
+  OWNER_HEADER,
+  checkLocalOwnerRequest,
+  checkLocalRequest,
+  constantTimeEqual,
+  cookieValue,
+  type LocalCheck,
+} from "./local-access.js";
 import { registerAgentTunnelRoutes } from "./agent-tunnel-routes.js";
 import type { AgentTunnelManager } from "./agent-tunnels.js";
 import { listDirectories, listDrives } from "./local-directories.js";
@@ -98,8 +106,8 @@ import type { Telemetry } from "./telemetry.js";
 
 /**
  * 本机 Agent 的 HTTP 接口（管理 Hive Server 所在电脑）。请求方必须是下面两种之一：
- * 1. 本机房主：来自 Server 所在电脑（checkLocalRequest：不经代理转发、Host 是本机、不是跨站请求），
- *    且携带本次进程启动时生成的房主 token（X-Hive-Owner），它只经 /api/local/session 交给本机页面；
+ * 1. 本机房主：来自 Server 所在电脑（网络层校验 + 启动时生成并写入 local-secret 的本机密钥，
+ *    经 HttpOnly/SameSite=Strict 的 cookie 或 X-Hive-Owner 请求头传入；--trust-loopback 时可仅靠网络层）；
  * 2. 房主设备：凭房主凭据（房主密码、接入令牌、本机扫码、飞书卡片）登录的其他设备，
  *    Authorization 携带有效的设备令牌（hod_）。令牌放在请求头里，跨站页面带不上；可以单独退出。
  * 房主凭据登录的设备就是房主，和本机同等：启动 Agent、改设置、完全权限、运行时配置都直接可用，
@@ -110,8 +118,6 @@ import type { Telemetry } from "./telemetry.js";
  * 只有一类只限本机（level=here）：会在这台电脑的屏幕上弹窗口的（开终端、在访达中显示、用本机应用打开），
  * 在别的设备上点了也看不到。
  */
-
-const OWNER_HEADER = "x-hive-owner";
 
 const ERROR_STATUS: Record<string, number> = {
   LOCAL_AGENT_NOT_FOUND: 404,
@@ -191,8 +197,14 @@ export type LocalRoomActions = {
       by: string,
     ) => Promise<{ branch: string; discarded: string[] }>;
   };
-  /** 请求是否来自 Server 所在电脑；默认 checkLocalRequest（不放行别的端口上的网页） */
+  /** 本机房主校验（含本机密钥校验，或 --trust-loopback）；默认 checkLocalOwnerRequest */
   isLocal?: (request: FastifyRequest) => LocalCheck;
+  /** 仅网络层本机校验（回环/本机网卡、无代理头、本机 Host、非跨站 Origin） */
+  isLocalNetwork?: (request: FastifyRequest) => LocalCheck;
+  /** 本机密钥（复用作 ownerToken）；省略时随机生成 */
+  ownerToken?: string;
+  /** 时钟（测试限流用） */
+  now?: () => number;
   clearRoom: (
     roomId: string,
     username: string,
@@ -360,13 +372,21 @@ export function registerLocalAgentRoutes(
   supervisor: LocalAgentSupervisor | undefined,
   rooms: LocalRoomActions,
 ): void {
-  const ownerToken = randomBytes(32).toString("hex");
+  const ownerToken = rooms.ownerToken ?? randomBytes(32).toString("hex");
   // 房主令牌：故障现场里出现原值就抹掉
   registerIncidentSecret(ownerToken);
-  const ownerBuffer = Buffer.from(ownerToken);
+  const clock = rooms.now ?? Date.now;
 
   const hostLabel = hostname().replace(/\.local$/, "");
-  const isLocal = rooms.isLocal ?? ((request: FastifyRequest) => checkLocalRequest(request));
+  const isLocal =
+    rooms.isLocal ?? ((request: FastifyRequest) => checkLocalOwnerRequest(request, ownerToken));
+  const isLocalNetwork =
+    rooms.isLocalNetwork ??
+    rooms.isLocal ??
+    ((request: FastifyRequest) => checkLocalRequest(request));
+  const exchangeFailures = new Map<string, number[]>();
+  const EXCHANGE_FAILURE_WINDOW_MS = 10 * 60_000;
+  const EXCHANGE_FAILURE_LIMIT = 10;
   /** 带了设备令牌但无效（退出、超期）：直接拒绝，不能退回去按本机身份放行 */
   const staleDevice = (request: FastifyRequest, device: OwnerDevice | undefined) =>
     !device && Boolean(request.headers.authorization?.startsWith("Bearer hod_"));
@@ -438,6 +458,45 @@ export function registerLocalAgentRoutes(
     app.get("/api/local/update/session", async (request) => localSession(request, true));
 
   /**
+   * 网页带 #local=<密钥> 打开时，POST 到这里换成 HttpOnly、SameSite=Strict 的 cookie；
+   * 要求网络上是本机且密钥匹配，失败按来源地址限流。
+   */
+  app.post("/api/local/exchange", async (request, reply) => {
+    const network = isLocalNetwork(request);
+    if (!network.local) {
+      return reply.code(403).send(errorText(notLocalReason(request, network)));
+    }
+    const source = request.socket.remoteAddress ?? "";
+    const now = clock();
+    const recent = (exchangeFailures.get(source) ?? []).filter(
+      (at) => now - at < EXCHANGE_FAILURE_WINDOW_MS,
+    );
+    if (recent.length >= EXCHANGE_FAILURE_LIMIT) {
+      return reply.code(429).send({
+        ...errorText(serverText("error.login.rateLimited")),
+        code: "LOCAL_EXCHANGE_RATE_LIMITED",
+      });
+    }
+    const body = request.body as { secret?: unknown } | undefined;
+    const given = typeof body?.secret === "string" ? body.secret.trim() : "";
+    if (!given || !constantTimeEqual(given, ownerToken)) {
+      recent.push(now);
+      exchangeFailures.set(source, recent);
+      return reply.code(401).send({
+        ...errorText(serverText("error.device.ownerCredential")),
+        code: "LOCAL_SECRET_INVALID",
+      });
+    }
+    const secure = request.protocol === "https" ? "; Secure" : "";
+    const maxAgeSeconds = 365 * 24 * 60 * 60;
+    void reply.header(
+      "Set-Cookie",
+      `${LOCAL_COOKIE_NAME}=${ownerToken}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Strict${secure}`,
+    );
+    return { ok: true };
+  });
+
+  /**
    * 校验请求方是不是房主（本机或房主设备）；不是时发出响应并返回 undefined。
    * withoutAgents：这个操作不用本机 Agent（检查更新、消息保留和数据占用），本机 Agent 关着时也照样校验放行
    */
@@ -473,13 +532,18 @@ export function registerLocalAgentRoutes(
         return { kind: "device", id: device.id, name: device.name };
       }
     }
-    const check = isLocal(request);
+    const check = isLocalNetwork(request);
     if (!check.local) {
       void reply.code(403).send(errorText(notLocalReason(request, check)));
       return undefined;
     }
-    const buffer = Buffer.from(typeof provided === "string" ? provided : "");
-    if (buffer.length !== ownerBuffer.length || !timingSafeEqual(buffer, ownerBuffer)) {
+    const credential =
+      provided !== undefined
+        ? typeof provided === "string"
+          ? provided
+          : ""
+        : (cookieValue(request.headers.cookie, LOCAL_COOKIE_NAME) ?? "");
+    if (!credential || !constantTimeEqual(credential, ownerToken)) {
       void reply.code(401).send({ ...errorText(serverText("error.device.ownerCredential")) });
       return undefined;
     }
@@ -487,30 +551,26 @@ export function registerLocalAgentRoutes(
   }
 
   /**
-   * /remote/…（别人的房间）只认房主凭据：本机来的本次房主令牌（x-hive-owner，或者放在 Authorization: Bearer 里，
-   * 网页现有的 fetch 不用改），或者有效的房主设备令牌 hod_。不认 joinToken（本机 Agent 起的时候拿的就是它），
-   * 也不认访客令牌。token 给了就只核对它（WebSocket 的 participant.join 里带的）
+   * /remote/…（别人的房间）只认房主凭据：本机来的本次房主令牌（x-hive-owner、hive_local cookie，
+   * 或者放在 Authorization: Bearer 里，网页现有的 fetch 不用改），或者有效的房主设备令牌 hod_。
+   * 不认 joinToken（本机 Agent 起的时候拿的就是它），也不认访客令牌。token 给了就只核对它（WebSocket 的 participant.join 里带的）
    */
   function isRemoteOwner(request: FastifyRequest, token?: string): boolean {
     let candidate = token;
     if (candidate === undefined) {
       const header = request.headers[OWNER_HEADER];
       const authorization = request.headers.authorization;
+      const cookie = cookieValue(request.headers.cookie, LOCAL_COOKIE_NAME);
       candidate =
         typeof header === "string"
           ? header
           : authorization?.startsWith("Bearer ")
             ? authorization.slice(7)
-            : undefined;
+            : cookie;
     }
     if (!candidate) return false;
     if (candidate.startsWith("hod_")) return Boolean(rooms.ownerDevices?.resolve(candidate));
-    const buffer = Buffer.from(candidate);
-    return (
-      buffer.length === ownerBuffer.length &&
-      timingSafeEqual(buffer, ownerBuffer) &&
-      isLocal(request).local
-    );
+    return constantTimeEqual(candidate, ownerToken) && isLocalNetwork(request).local;
   }
 
   /**

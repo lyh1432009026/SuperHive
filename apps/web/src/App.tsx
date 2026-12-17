@@ -918,6 +918,7 @@ export function App({
     let cancelled = false;
     const timeout = window.setTimeout(() => controller.abort(), 8_000);
     fetch(`${base}/api/meta`, {
+      credentials: "include",
       signal: controller.signal,
       ...(ownerToken ? { headers: { Authorization: `Bearer ${ownerToken}` } } : {}),
     })
